@@ -1,0 +1,26 @@
+name: Offline installer control
+on:
+  push:
+    branches: [test/offline-installer-control-20261210]
+permissions:
+  contents: read
+jobs:
+  assess:
+    name: Offline assessment (${{ matrix.ticket }})
+    runs-on: macos-15
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        ticket: [attached, absent]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Stage the official Node.js fixture as compressed bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 https://nodejs.org/dist/v22.15.0/node-v22.15.0.pkg | gzip -1 > "$RUNNER_TEMP/fixture.gz"
+      - name: Verify, install and launch in the disposable runner
+        run: /usr/bin/python3 .github/offline-installer/check.py '${{ matrix.ticket }}'
