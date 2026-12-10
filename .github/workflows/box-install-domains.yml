@@ -12,6 +12,7 @@ jobs:
     outputs:
       dual: ${{ steps.hash.outputs.dual }}
       component: ${{ steps.hash.outputs.component }}
+      relative: ${{ steps.hash.outputs.relative }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -22,6 +23,7 @@ jobs:
         id: hash
         run: |
           echo "dual=$(shasum -a 256 fixtures/box-both.pkg | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "relative=$(shasum -a 256 fixtures/box-relative.pkg | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "component=$(shasum -a 256 fixtures/box-component.pkg | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -37,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [pr-system, script-user, dual-system, dual-user]
+        mode: [pr-system, script-user, dual-system, dual-user, relative-user, relative-system]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -50,5 +52,6 @@ jobs:
         env:
           DUAL_HASH: ${{ needs.build.outputs.dual }}
           COMPONENT_HASH: ${{ needs.build.outputs.component }}
+          RELATIVE_HASH: ${{ needs.build.outputs.relative }}
           MODE: ${{ matrix.mode }}
         run: bash .github/offline-installer/install-domains.sh "$MODE"

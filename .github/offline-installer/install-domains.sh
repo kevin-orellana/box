@@ -39,6 +39,14 @@ domains.attrib.update(enable_anywhere='false', enable_currentUserHome='true', en
 tree.write(p, encoding='utf-8', xml_declaration=True)
 PY
   productbuild --distribution "$RUNNER_TEMP/distribution.xml" --package-path "$fixture_dir" "$fixture_dir/box-both.pkg"
+  # Compare a payload whose paths are relative to the selected installation domain.
+  pkgutil --expand-full "$fixture_dir/box-component.pkg" "$RUNNER_TEMP/expanded"
+  stage="$RUNNER_TEMP/domain-payload"
+  mkdir -p "$stage/Library/Strands/Box"
+  ditto "$RUNNER_TEMP/expanded/Payload" "$stage/Library/Strands/Box"
+  mkdir "$RUNNER_TEMP/component"
+  pkgbuild --root "$stage" --install-location / --identifier org.strandsagents.box.cli --version 0.4.1 --ownership recommended "$RUNNER_TEMP/component/box-component.pkg"
+  productbuild --distribution "$RUNNER_TEMP/distribution.xml" --package-path "$RUNNER_TEMP/component" "$fixture_dir/box-relative.pkg"
   exit 0
 fi
 mode=$1
@@ -52,6 +60,7 @@ chmod 755 "$work"
 cp "$fixture_dir"/* "$work/"
 check_hash "$DUAL_HASH" "$work/box-both.pkg"
 check_hash "$COMPONENT_HASH" "$work/box-component.pkg"
+check_hash "$RELATIVE_HASH" "$work/box-relative.pkg"
 test ! -e "$system_root"
 test ! -e "$user_home"
 # Only account provisioning and the two system installations use administrator privileges.
@@ -63,36 +72,42 @@ standard id
 if standard id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
 standard test -w "$user_home"
 if standard test -w /Library; then exit 1; fi
-test ! -e "$user_home/Library/Strands/Box"
-test ! -e "$user_home/.local/bin/box"
+standard test ! -e "$user_home/Library/Strands/Box"
+standard test ! -e "$user_home/.local/bin/box"
 case "$mode" in
-  pr-system|dual-system)
+  pr-system|dual-system|relative-system)
     outer="$work/box-component.pkg"
     if [[ "$mode" == dual-system ]]; then outer="$work/box-both.pkg"; fi
+    if [[ "$mode" == relative-system ]]; then outer="$work/box-relative.pkg"; fi
     sudo /usr/sbin/installer -pkg "$outer" -target /
     binary="$system_root/cli/box"
-    test "$(stat -Lf %u "$binary")" = 0
+    test "$(standard stat -Lf %u "$binary")" = 0
     if standard test -w "$binary"; then exit 1; fi
-    test ! -e "$user_home/Library/Strands/Box"
+    standard test ! -e "$user_home/Library/Strands/Box"
     ;;
-  dual-user)
-    standard /usr/sbin/installer -dominfo -pkg "$work/box-both.pkg"
-    standard /usr/sbin/installer -pkg "$work/box-both.pkg" -target CurrentUserHomeDirectory
+  dual-user|relative-user)
+    outer="$work/box-both.pkg"
+    if [[ "$mode" == relative-user ]]; then outer="$work/box-relative.pkg"; fi
+    standard /usr/sbin/installer -dominfo -pkg "$outer"
+    if ! standard /usr/sbin/installer -verboseR -dumplog -pkg "$outer" -target CurrentUserHomeDirectory; then
+      sudo tail -n 150 /var/log/install.log
+      exit 1
+    fi
     binary="$user_home/Library/Strands/Box/cli/box"
-    test "$(stat -Lf %u "$binary")" = "$(id -u "$account")"
+    test "$(standard stat -Lf %u "$binary")" = "$(id -u "$account")"
     test ! -e "$system_root"
     ;;
   script-user)
     standard env BOX_VERSION=0.4.1 BOX_NO_MODIFY_PATH=1 /bin/sh "$work/install.sh"
     binary="$user_home/.local/bin/box"
-    test "$(stat -Lf %u "$binary")" = "$(id -u "$account")"
+    test "$(standard stat -Lf %u "$binary")" = "$(id -u "$account")"
     test ! -e "$system_root"
     ;;
   *) exit 2 ;;
 esac
 standard test ! -u "$binary"
 standard /usr/bin/codesign --verify --strict --verbose=2 "$binary"
-check_hash "$(cat "$work/box.sha256")" "$binary"
+test "$(standard shasum -a 256 "$binary" | cut -d' ' -f1)" = "$(cat "$work/box.sha256")"
 version=$(standard "$binary" --version)
 test "$version" = 'box 0.4.1'
-printf 'PASS %s: owner=%s launcher_uid=%s path=%s version=%s\n' "$mode" "$(stat -Lf %Su "$binary")" "$(id -u "$account")" "$binary" "$version"
+printf 'PASS %s: owner=%s launcher_uid=%s path=%s version=%s\n' "$mode" "$(standard stat -Lf %Su "$binary")" "$(id -u "$account")" "$binary" "$version"
