@@ -1,0 +1,57 @@
+name: Box offline first use
+on:
+  push:
+    branches: [test/box-0.4.1-offline-20261210]
+permissions:
+  contents: read
+jobs:
+  controls:
+    name: Box (${{ matrix.variant }})
+    runs-on: macos-15
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [runtime-attached, runtime-absent, cli-unsigned]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Stage public release bytes and pinned package builder
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          prefix=box
+          if [[ "$VARIANT" == cli-unsigned ]]; then
+            prefix=box-cli
+            curl -fsSL --retry 2 https://raw.githubusercontent.com/strands-agents/box/22b5edb221d56566c9d0bd549cbc7ab316207d77/scripts/macos-release-cli.py -o "$RUNNER_TEMP/builder.py"
+          fi
+          curl -fsSL --retry 2 "https://github.com/strands-agents/box/releases/download/v0.4.1/$prefix-v0.4.1-aarch64-apple-darwin.tar.gz" -o "$RUNNER_TEMP/staged-bytes"
+      - name: Verify Box offline
+        run: /usr/bin/python3 .github/offline-installer/box_test.py '${{ matrix.variant }}'
+  signed-package:
+    name: Signed CLI installer (${{ matrix.ticket }})
+    if: ${{ vars.BOX_OFFLINE_PUBLIC_VERSION != '' && vars.BOX_OFFLINE_PUBLIC_SHA256 != '' }}
+    runs-on: macos-15
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        ticket: [attached, absent]
+    env:
+      BOX_INSTALLER_VERSION: ${{ vars.BOX_OFFLINE_PUBLIC_VERSION }}
+      BOX_INSTALLER_SHA256: ${{ vars.BOX_OFFLINE_PUBLIC_SHA256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Stage the selected public Box installer as opaque bytes
+        run: |
+          set -euo pipefail
+          [[ "$BOX_INSTALLER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-preview\.[0-9]+)?$ ]]
+          [[ "$BOX_INSTALLER_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
+          tag="v$BOX_INSTALLER_VERSION"
+          curl -fsSL --retry 2 "https://github.com/strands-agents/box/releases/download/$tag/box-cli-$tag-aarch64-apple-darwin.pkg" -o "$RUNNER_TEMP/staged-bytes"
+      - name: Verify the Box installer offline
+        run: /usr/bin/python3 .github/offline-installer/box_test.py installer-'${{ matrix.ticket }}'

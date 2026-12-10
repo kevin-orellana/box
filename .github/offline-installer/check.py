@@ -1,5 +1,6 @@
 """Compare a notarized installer with and without its attached ticket on separate hosted Macs."""
 import concurrent.futures
+import contextlib
 import gzip
 import hashlib
 import os
@@ -16,8 +17,8 @@ EXPECTED = '0bc096a279cd7cbc57bf3a6c6570f3ca03b3ab684d1878a1425919e9b6b76317'
 TRAILER = struct.Struct('<4sHHII')
 
 
-def package_bytes(data, ticket):
-    if hashlib.sha256(data).hexdigest() != EXPECTED:
+def package_bytes(data, ticket, expected=EXPECTED):
+    if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError('The fixture differs from the published SHA-256.')
     magic, version, kind, size, reserved = TRAILER.unpack_from(data, len(data) - TRAILER.size)
     start = len(data) - size - 2 * TRAILER.size
@@ -55,7 +56,8 @@ def routes_work(endpoints):
         return any(list(pool.map(reachable, endpoints)))
 
 
-def assess(ticket, package):
+@contextlib.contextmanager
+def offline():
     status = run('/usr/sbin/spctl', '--status').stdout.strip()
     print('Gatekeeper:', status, flush=True)
     if status != 'assessments enabled':
@@ -76,6 +78,22 @@ def assess(ticket, package):
             disconnected.append(interface)
         if routes_work(endpoints):
             raise RuntimeError('The VM still has network access')
+        yield
+        if routes_work(endpoints):
+            raise RuntimeError('External connectivity returned during the test')
+    finally:
+        for interface in disconnected:
+            run('sudo', '-n', '/sbin/ifconfig', interface, 'up')
+        for attempt in range(20):
+            if routes_work(endpoints):
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError('VM did not reconnect')
+
+
+def assess(ticket, package):
+    with offline():
         path = Path(os.environ['RUNNER_TEMP']) / 'candidate.pkg'
         path.write_bytes(package)
         run('/usr/bin/xattr', '-w', 'com.apple.quarantine',
@@ -95,17 +113,6 @@ def assess(ticket, package):
             print('Offline installed binary:', version, flush=True)
         elif ticket == 'attached' or 'rejected' not in result.stdout.lower():
             raise RuntimeError('Unexpected Gatekeeper assessment')
-        if routes_work(endpoints):
-            raise RuntimeError('External connectivity returned during the test')
-    finally:
-        for interface in disconnected:
-            run('sudo', '-n', '/sbin/ifconfig', interface, 'up')
-        for attempt in range(20):
-            if routes_work(endpoints):
-                break
-            time.sleep(1)
-        else:
-            raise RuntimeError('VM did not reconnect')
 
 
 if __name__ == '__main__':
