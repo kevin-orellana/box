@@ -1,4 +1,5 @@
 set -euo pipefail
+trap 'echo "Installation check failed on line $LINENO" >&2' ERR
 fixture_dir="$PWD/fixtures"
 pr_ref=22b5edb221d56566c9d0bd549cbc7ab316207d77
 source_url="https://raw.githubusercontent.com/strands-agents/box/$pr_ref"
@@ -56,6 +57,7 @@ test ! -e "$user_home"
 # Only account provisioning and the two system installations use administrator privileges.
 # sudo -u switches DOWN from the runner account to the dedicated standard user.
 sudo /usr/sbin/sysadminctl -addUser "$account" -fullName 'Box installation test' -password "$(openssl rand -hex 24)" -home "$user_home"
+sudo /usr/sbin/createhomedir -c -u "$account"
 standard() { sudo -H -u "$account" -- "$@"; }
 standard id
 if standard id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
