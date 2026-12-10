@@ -62,6 +62,43 @@ check_hash "$DUAL_HASH" "$work/box-both.pkg"
 check_hash "$COMPONENT_HASH" "$work/box-component.pkg"
 check_hash "$RELATIVE_HASH" "$work/box-relative.pkg"
 test ! -e "$system_root"
+if [[ "$mode" == console-user ]]; then
+  # Test the actual console session on this disposable VM. Keep the fixture setup
+  # outside that user's process, and restore original group membership on exit.
+  account=$(id -un)
+  user_home=$(dscl . -read "/Users/$account" NFSHomeDirectory | cut -d' ' -f2-)
+  test "$(stat -f %Su /dev/console)" = "$account"
+  sudo /bin/bash -s -- "$account" "$user_home" "$work" <<'ROOT'
+set -euo pipefail
+account=$1
+user_home=$2
+work=$3
+id -Gn "$account" | tr ' ' '\n' | grep -qx admin
+trap '/usr/sbin/dseditgroup -o edit -a "$account" -t user admin' EXIT
+/usr/sbin/dseditgroup -o edit -d "$account" -t user admin
+sudo -H -u "$account" /bin/bash -s -- "$user_home" "$work" <<'STANDARD'
+set -euo pipefail
+user_home=$1
+work=$2
+id
+test "$(id -u)" != 0
+if id -Gn | tr ' ' '\n' | grep -qx admin; then exit 1; fi
+test -w "$user_home/Library"
+test ! -e "$user_home/Library/Strands/Box"
+/usr/sbin/installer -verboseR -dumplog -pkg "$work/box-both.pkg" -target CurrentUserHomeDirectory
+binary="$user_home/Library/Strands/Box/cli/box"
+test ! -e /Library/Strands/Box
+test "$(stat -Lf %u "$binary")" = "$(id -u)"
+test ! -u "$binary"
+/usr/bin/codesign --verify --strict --verbose=2 "$binary"
+test "$(shasum -a 256 "$binary" | cut -d' ' -f1)" = "$(cat "$work/box.sha256")"
+version=$("$binary" --version)
+test "$version" = 'box 0.4.1'
+printf 'PASS console-user: owner=%s launcher_uid=%s path=%s version=%s\n' "$(stat -Lf %Su "$binary")" "$(id -u)" "$binary" "$version"
+STANDARD
+ROOT
+  exit 0
+fi
 test ! -e "$user_home"
 # Only account provisioning and the two system installations use administrator privileges.
 # sudo -u switches DOWN from the runner account to the dedicated standard user.
