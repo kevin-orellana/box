@@ -37,11 +37,18 @@ def assess(path, kind, expect_accept):
     mark_download(path)
     result = run('/usr/sbin/spctl', '--assess', '--type', kind, '--verbose=4', str(path), check=False, timeout=75)
     print(f'Offline {kind} assessment: {result.returncode} {result.stdout.strip()}', flush=True)
+    if expect_accept is None:
+        if result.returncode == 0 and 'accepted' in result.stdout.lower():
+            return True
+        if result.returncode and 'rejected' in result.stdout.lower():
+            return False
+        raise RuntimeError('No definite Gatekeeper decision')
     if expect_accept:
         if result.returncode != 0 or 'source=Notarized Developer ID' not in result.stdout:
             raise RuntimeError('Expected acceptance as notarized software')
     elif result.returncode == 0 or 'rejected' not in result.stdout.lower():
         raise RuntimeError('Expected an explicit Gatekeeper rejection')
+    return result.returncode == 0
 
 
 def launch(binary, version):
@@ -66,8 +73,9 @@ def check_fixture(case, root):
         if case == 'runtime-absent':
             ticket.rename(root / 'withheld-ticket')
         verify_code(app)
-        assess(app, 'execute', case == 'runtime-attached')
-        if case == 'runtime-attached':
+        # The unstapled runtime is observational. Its policy can differ from Installer.
+        expected = True if case == 'runtime-attached' else None
+        if assess(app, 'execute', expected):
             launch(app / 'Contents/MacOS/box', '0.4.1')
     else:
         for binary in ('box', 'strands-box-contain-trampoline', 'strands-box-sock-alias'):

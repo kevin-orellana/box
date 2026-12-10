@@ -42,16 +42,33 @@ jobs:
     env:
       BOX_INSTALLER_VERSION: ${{ vars.BOX_OFFLINE_PUBLIC_VERSION }}
       BOX_INSTALLER_SHA256: ${{ vars.BOX_OFFLINE_PUBLIC_SHA256 }}
+      BOX_SIGNED_RUN: ${{ vars.BOX_OFFLINE_SIGNED_RUN }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Stage the selected public Box installer as opaque bytes
+      - name: Stage the selected Box package from its release or signed rehearsal
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$BOX_INSTALLER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-preview\.[0-9]+)?$ ]]
           [[ "$BOX_INSTALLER_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
           tag="v$BOX_INSTALLER_VERSION"
-          curl -fsSL --retry 2 "https://github.com/strands-agents/box/releases/download/$tag/box-cli-$tag-aarch64-apple-darwin.pkg" -o "$RUNNER_TEMP/staged-bytes"
+          pkg="box-cli-$tag-aarch64-apple-darwin.pkg"
+          if [[ -n "$BOX_SIGNED_RUN" ]]; then
+            [[ "$BOX_SIGNED_RUN" =~ ^[0-9]+$ ]]
+            repo=strands-agents/box
+            gh api "repos/$repo/actions/runs/$BOX_SIGNED_RUN" | jq -e '
+              .status == "completed" and .conclusion == "success" and .head_branch == "main" and
+              .event == "workflow_dispatch" and .path == ".github/workflows/deploy-box-artifact.yml"' >/dev/null
+            artifact=$(gh api "repos/$repo/actions/runs/$BOX_SIGNED_RUN/artifacts?per_page=100" --jq '
+              [.artifacts[] | select(.name == "cli-macos-signed-package" and .expired == false) | .id] |
+              if length == 1 then first else error("missing signed CLI artifact") end')
+            gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/source.zip"
+            unzip -p "$RUNNER_TEMP/source.zip" "$pkg" > "$RUNNER_TEMP/staged-bytes"
+          else
+            curl -fsSL --retry 2 "https://github.com/strands-agents/box/releases/download/$tag/$pkg" -o "$RUNNER_TEMP/staged-bytes"
+          fi
       - name: Verify the Box installer offline
         run: /usr/bin/python3 .github/offline-installer/box_test.py installer-'${{ matrix.ticket }}'
