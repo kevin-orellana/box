@@ -327,7 +327,7 @@ def native_inventory(package):
     return result
 
 
-def archive_inventory(archive):
+def archive_inventory(archive, *, directory_modes=False):
     result, total = {}, 0
     with tarfile.open(archive) as source:
         for member in source:
@@ -340,6 +340,8 @@ def archive_inventory(archive):
             require(name not in result, "Duplicate native archive path")
             if member.isdir():
                 result[name] = {"directory": True}
+                if directory_modes:
+                    result[name]["mode"] = member.mode
             elif member.issym():
                 require(name in NATIVE_LINKS and member.linkname == NATIVE_LINKS[name],
                         "Unexpected native archive alias")
@@ -409,15 +411,19 @@ def sign_native(signer, unsigned, kept, work, args, profile, auth):
              if path.is_file()} == resource_hashes, "Application signing changed resources or release metadata")
     verify_native(app, signer.team, profile, work / "verification")
     submission = notarize(app, auth, work / "notarization")
-    for attempt in range(1, 6):
-        stapled = subprocess.run(["xcrun", "stapler", "staple", str(app)], capture_output=True, text=True)
-        if stapled.returncode == 0:
-            break
-        require(attempt < 5, "Stapling failed: " + (stapled.stdout + stapled.stderr)[-500:])
-        time.sleep(30)
+    staple_ticket(app)
     verify_native_notarization(app, work / "verification")
     stage_native_package(app, work / "package")
     return app / "Contents/MacOS", submission, resource_hashes
+
+
+def staple_ticket(artifact):
+    for attempt in range(1, 6):
+        stapled = subprocess.run(["xcrun", "stapler", "staple", str(artifact)], capture_output=True, text=True)
+        if stapled.returncode == 0:
+            return
+        require(attempt < 5, "Stapling failed: " + (stapled.stdout + stapled.stderr)[-500:])
+        time.sleep(30)
 
 
 class NotaryAuth(typing.NamedTuple):
@@ -484,6 +490,10 @@ def notarize(directory, auth, evidence):
     evidence.mkdir(parents=True, exist_ok=True)
     archive = evidence / "box.zip"
     subprocess.run(["ditto", "-c", "-k", "--keepParent", str(directory), str(archive)], check=True)
+    return submit_notarization(archive, auth, evidence)
+
+
+def submit_notarization(archive, auth, evidence):
     submitted = notarytool(auth, "submit", str(archive), "--wait",
                            "--timeout", NOTARY_TIMEOUT, "--output-format", "json")
     try:
@@ -504,6 +514,73 @@ def notarize(directory, auth, evidence):
         print(log.read_text(), flush=True)
     require(status == "Accepted", f"Notarization {identifier} ended with status {status}")
     return identifier
+
+
+def verify_image_signature(image, team):
+    require(re.fullmatch(r"[A-Z0-9]{10}", team), "Invalid Apple team ID")
+    requirement = ('anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
+                   f'and certificate leaf[subject.OU] = "{team}"')
+    subprocess.run(["codesign", "--verify", "--strict", "-R", "=" + requirement, image], check=True)
+
+
+def sign_disk_image(signer, package, image, work, auth):
+    unsigned = work / "unsigned-image"
+    unsigned.mkdir()
+    subprocess.run(["hdiutil", "create", "-format", "UDZO", "-fs", "HFS+", "-volname", "StrandsBox",
+                    "-srcfolder", package, unsigned / image.name], check=True)
+    configuration = manifest(signer.team)
+    configuration["name"] = image.name
+    configuration["outputs"][0]["path"] = image.name
+    signed = signer.sign(unsigned, configuration, work, "disk-image-signing") / image.name
+    verify_image_signature(signed, signer.team)
+    evidence = work / "disk-image-notarization"
+    evidence.mkdir()
+    submission = submit_notarization(signed, auth, evidence)
+    staple_ticket(signed)
+    image.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(signed, image)
+    return submission
+
+
+def verify_disk_image(image, archive, team):
+    verify_image_signature(image, team)
+    subprocess.run(["xcrun", "stapler", "validate", image], check=True)
+    subprocess.run(["spctl", "--assess", "--type", "open", "--context", "context:primary-signature", image], check=True)
+    expected = archive_inventory(archive, directory_modes=True)
+    with tempfile.TemporaryDirectory() as mount:
+        subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-owners", "on",
+                        "-mountpoint", mount, image], check=True)
+        try:
+            verify_image_contents(Path(mount), expected)
+        finally:
+            subprocess.run(["hdiutil", "detach", mount], check=True)
+
+
+def verify_image_contents(root, expected):
+    # HFS+ may create volume metadata alongside the release payload.
+    metadata = {".fseventsd", ".Trashes", ".Spotlight-V100"}
+    seen = set()
+    def raise_walk_error(error):
+        raise error
+
+    for parent, directories, files in os.walk(root, onerror=raise_walk_error):
+        if Path(parent) == root:
+            directories[:] = [name for name in directories
+                              if name not in metadata or (root / name).is_symlink()]
+        for name in directories + files:
+            path = Path(parent) / name
+            relative = path.relative_to(root).as_posix()
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                entry = {"link": os.readlink(path)}
+            elif stat.S_ISDIR(mode):
+                entry = {"directory": True, "mode": stat.S_IMODE(mode)}
+            else:
+                require(stat.S_ISREG(mode), f"Unexpected disk image file type: {relative}")
+                entry = {"sha256": digest(path), "mode": stat.S_IMODE(mode)}
+            require(expected.get(relative) == entry, f"Disk image differs from archive: {relative}")
+            seen.add(relative)
+    require(seen == set(expected), "Files missing from disk image")
 
 
 def verify_notarization(directory, evidence):
@@ -652,6 +729,10 @@ def release(args):
         "binaries": {name: digest(signed / name) for name in BINARIES},
         "notarized": True, "notarization_id": submission,
     }
+    if getattr(args, "disk_image", None):
+        with notary_auth(args.notary_keychain_profile, credential, signer.team) as auth:
+            receipt["disk_image_notarization_id"] = sign_disk_image(signer, stage, args.disk_image, work, auth)
+        receipt["disk_image_sha256"] = digest(args.disk_image)
     if native:
         receipt.update(native_filesystem_policy=True, cargo_features=metadata["cargo_features"],
                        profile=profile, team=signer.team, resources=resources,
@@ -685,6 +766,7 @@ if __name__ == "__main__":
     sign = sub.add_parser("sign")
     for name in ("input", "output", "work"):
         sign.add_argument("--" + name, required=True, type=Path)
+    sign.add_argument("--disk-image", type=Path)
     sign.add_argument("--version", required=True)
     sign.add_argument("--source-sha", required=True)
     sign.add_argument("--native-filesystem-policy", action="store_true")
@@ -702,6 +784,9 @@ if __name__ == "__main__":
     check.add_argument("--receipt", type=Path)
     check.add_argument("--archive", type=Path)
     check.add_argument("--source-sha")
+    image = sub.add_parser("verify-image")
+    image.add_argument("--disk-image", required=True, type=Path)
+    image.add_argument("--archive", required=True, type=Path)
     args = parser.parse_args()
     if args.command == "sign":
         require(re.fullmatch(r"[0-9a-f]{40}", args.source_sha), "Expected a full source SHA")
@@ -710,5 +795,7 @@ if __name__ == "__main__":
                 or re.fullmatch(SECRET_ARN, args.notary_secret or ""),
                 "Expected a notarization secret ARN or keychain profile")
         release(args)
+    elif args.command == "verify-image":
+        verify_disk_image(args.disk_image, args.archive, os.environ["CD_SIGNER_TEAM_ID"])
     else:
         verify_package(args)

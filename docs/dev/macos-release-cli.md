@@ -165,6 +165,12 @@ It verifies the app and both real helper executables before switching the instal
 `BOX_ALLOW_UNSIGNED=1` can bypass the installer's Apple checks, but it does not grant native-policy
 permission at runtime.
 
+## Homebrew disk image
+
+Signed CLI builds also produce `box-cli-<tag>-aarch64-apple-darwin.dmg` from the same staged files as the macOS archive. The signing job signs the image with the release team's Developer ID Application certificate, submits it to Apple, and attaches the notarization ticket. This lets macOS verify the downloaded image offline. Linux and `install.sh` continue to use the archives.
+
+On a separate Mac, the verification job checks the image's signature and ticket, mounts it read-only, and compares its files, executable permissions, and links with the signed archive. The release includes the final image in `SHA256SUMS.txt` and in the build attestations. An unsigned dry run produces only the archives.
+
 ## Identifiers
 
 | Program | Identifier |
@@ -205,10 +211,9 @@ shares Box Core's identity.
    shipped packs. Then it runs a box with the signed `box` and the probe profile in
    `test-corpus/profiles/probe`. `crates/cli/app/tests/engine.rs` uses the same profile, so a
    change to that profile also changes this check.
-5. `bundle` puts the signed archive in place of the unsigned one, and checks that its SHA-256 hash
-   is the one that `sign-macos` recorded. So the release publishes only the archive that
-   `sign-macos` signed. A real release stops if `sign-macos` or `verify-macos` fails.
-6. `Release Box` writes one `SHA256SUMS.txt` for Box Core's and the CLI's archives and checks the
+5. `bundle` copies the signed archive and stapled disk image into the release. It checks both
+   files against the SHA-256 hashes from `sign-macos`. A real release stops if signing or verification fails.
+6. `Release Box` writes one `SHA256SUMS.txt` for the archives and disk image and checks the
    asset set. It takes the CLI bundle only when the bundle holds the signed package, or for a dry
    run without `sign_macos=true`.
 

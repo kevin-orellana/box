@@ -283,8 +283,8 @@ CLI_TRIPLES = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"]
 CLI_X86 = "x86_64-unknown-linux-gnu"
 
 
-def cli_bundle(root, tag, publish_x86):
-    """Write the CLI release bundle that inspect downloads, and return its archive names."""
+def cli_bundle(root, tag, publish_x86, *, signed=True):
+    """Write the CLI release bundle that inspect downloads, and return its asset names."""
     bundle = root / "cli-release"
     bundle.mkdir()
     names = []
@@ -292,6 +292,10 @@ def cli_bundle(root, tag, publish_x86):
         name = f"box-cli-{tag}-{triple}.tar.gz"
         (bundle / name).write_bytes(f"cli:{triple}".encode())
         names.append(name)
+    if signed:
+        image = f"box-cli-{tag}-aarch64-apple-darwin.dmg"
+        (bundle / image).write_bytes(b"stapled disk image")
+        names.append(image)
     return names
 
 
@@ -320,7 +324,7 @@ class ReleaseBundleTests(unittest.TestCase):
             ), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 tag = "v0.1.1-preview.1" if preview else "v0.1.1"
-                names = ["SHA256SUMS.txt", f"box-{tag}-aarch64-apple-darwin.tar.gz",
+                names = ["SHA256SUMS.txt", f"box-cli-{tag}-aarch64-apple-darwin.dmg", f"box-{tag}-aarch64-apple-darwin.tar.gz",
                          f"box-cli-{tag}-aarch64-apple-darwin.tar.gz"]
                 if arm_asset:
                     names += [f"box-{tag}-linux-arm64.tar.gz",
@@ -358,7 +362,7 @@ class ReleaseBundleTests(unittest.TestCase):
 
     def test_a_release_without_each_cli_archive_is_not_published(self):
         tag = "v0.3.0"
-        complete = ["SHA256SUMS.txt"] + [
+        complete = ["SHA256SUMS.txt", f"box-cli-{tag}-aarch64-apple-darwin.dmg"] + [
             f"box-{tag}-{suffix}.tar.gz"
             for suffix in ["aarch64-apple-darwin", "linux-arm64", "linux-x86_64"]
         ] + [f"box-cli-{tag}-{triple}.tar.gz" for triple in CLI_TRIPLES + [CLI_X86]]
@@ -498,7 +502,7 @@ class ReleaseBundleTests(unittest.TestCase):
                     ["bash", "-c", workflow_command("Collect tarballs and compute SHA256SUMS.txt")],
                     cwd=root, capture_output=True, text=True,
                     env={**os.environ, "NEW_TAG": tag, "LINUX_PREVIEW": preview,
-                         "PUBLISH_LINUX_X86": x86_default},
+                         "PUBLISH_LINUX_X86": x86_default, "SIGNED_CLI": "true"},
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(
@@ -535,9 +539,11 @@ class ReleaseBundleTests(unittest.TestCase):
                             entry.size = len(payload)
                             entry.mode = 0o755
                             archive.addfile(entry, io.BytesIO(payload))
-                cli = cli_bundle(root, tag, publish_x86)
+                signed = channel != "linux-preview"
+                cli = cli_bundle(root, tag, publish_x86, signed=signed)
                 environment = {
                     **os.environ, "NEW_TAG": tag,
+                    "SIGNED_CLI": str(signed).lower(),
                     "LINUX_PREVIEW": str(channel == "linux-preview").lower(),
                     "PRERELEASE": str(preview).lower(),
                     "PUBLISH_LINUX_X86": str(publish_x86).lower(),
